@@ -89,6 +89,79 @@ export interface PhotographerProfile {
 
 const STORAGE_KEY = 'maria_portfolio_v1'
 const BOOKINGS_KEY = 'maria_bookings_v1'
+const ADMIN_TOKEN_KEY = 'maria_admin_token_v1'
+const ADMIN_AUTHED_KEY = 'maria_admin_authed_v1'
+
+export function getAdminToken(): string | null {
+  try {
+    return sessionStorage.getItem(ADMIN_TOKEN_KEY)
+  } catch {
+    return null
+  }
+}
+
+export function setAdminSession(token: string): void {
+  try {
+    sessionStorage.setItem(ADMIN_AUTHED_KEY, 'true')
+    if (token) sessionStorage.setItem(ADMIN_TOKEN_KEY, token)
+  } catch {
+    // ignore
+  }
+}
+
+export function isAdminSessionActive(): boolean {
+  try {
+    return sessionStorage.getItem(ADMIN_AUTHED_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+
+export function clearAdminSession(): void {
+  try {
+    sessionStorage.removeItem(ADMIN_AUTHED_KEY)
+    sessionStorage.removeItem(ADMIN_TOKEN_KEY)
+  } catch {
+    // ignore
+  }
+}
+
+function getAuthHeaders(): Record<string, string> {
+  const token = getAdminToken()
+  return token ? { Authorization: `Bearer ${token}` } : {}
+}
+
+export function sanitizeUrl(url: string | undefined): string {
+  if (!url || typeof url !== 'string') return '#'
+  const trimmed = url.trim()
+  if (!trimmed) return '#'
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString()
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return '#'
+}
+
+export function sanitizeImageSrc(url: string | undefined, fallback = ''): string {
+  if (!url || typeof url !== 'string') return fallback
+  const trimmed = url.trim()
+  if (/^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed
+  }
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol === 'https:') {
+      return parsed.toString()
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return fallback
+}
 
 export const WORK_FRAME_COLORS = ['#ff477e', '#ff8c22', '#8d5cff', '#ffd93d']
 export const SERVICE_CARD_COLORS = ['#ff8b73', '#f1d6ff', '#ffd93d']
@@ -249,14 +322,28 @@ export const DEFAULT_PORTFOLIO_DATA: PhotographerProfile = {
 }
 
 function mergeProfile(parsed: Partial<PhotographerProfile>): PhotographerProfile {
+  const rawWorks = Array.isArray(parsed.works) ? parsed.works : DEFAULT_PORTFOLIO_DATA.works
   return {
     ...DEFAULT_PORTFOLIO_DATA,
     ...parsed,
+    portraitUrl: sanitizeImageSrc(parsed.portraitUrl, DEFAULT_PORTFOLIO_DATA.portraitUrl),
+    aboutPhotoMain: sanitizeImageSrc(parsed.aboutPhotoMain, DEFAULT_PORTFOLIO_DATA.aboutPhotoMain),
+    aboutPhotoSecond: sanitizeImageSrc(
+      parsed.aboutPhotoSecond,
+      DEFAULT_PORTFOLIO_DATA.aboutPhotoSecond
+    ),
+    instagramUrl: sanitizeUrl(parsed.instagramUrl ?? DEFAULT_PORTFOLIO_DATA.instagramUrl),
+    telegramUrl: sanitizeUrl(parsed.telegramUrl ?? DEFAULT_PORTFOLIO_DATA.telegramUrl),
+    whatsappUrl: sanitizeUrl(parsed.whatsappUrl ?? DEFAULT_PORTFOLIO_DATA.whatsappUrl),
+    facebookUrl: sanitizeUrl(parsed.facebookUrl ?? DEFAULT_PORTFOLIO_DATA.facebookUrl),
     marqueeItems:
       Array.isArray(parsed.marqueeItems) && parsed.marqueeItems.length > 0
         ? parsed.marqueeItems
         : DEFAULT_PORTFOLIO_DATA.marqueeItems,
-    works: Array.isArray(parsed.works) ? parsed.works : DEFAULT_PORTFOLIO_DATA.works,
+    works: rawWorks.map((w) => ({
+      ...w,
+      imageUrl: sanitizeImageSrc(w.imageUrl),
+    })),
     services:
       Array.isArray(parsed.services) && parsed.services.length > 0
         ? parsed.services
@@ -288,7 +375,7 @@ export function loadPortfolioData(): PhotographerProfile {
 
 export async function syncPortfolioFromServer(): Promise<PhotographerProfile | null> {
   try {
-    const res = await fetch('/api/portfolio')
+    const res = await fetch('/api/portfolio', { credentials: 'same-origin' })
     if (!res.ok) return null
     const json = (await res.json()) as { data?: Partial<PhotographerProfile> | null }
     if (!json.data) return null
@@ -301,12 +388,17 @@ export async function syncPortfolioFromServer(): Promise<PhotographerProfile | n
 }
 
 export async function savePortfolioData(data: PhotographerProfile): Promise<boolean> {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(data))
+  const safe = mergeProfile(data)
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(safe))
   try {
     const res = await fetch('/api/portfolio', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ data }),
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify({ data: safe }),
     })
     return res.ok
   } catch {
@@ -314,13 +406,21 @@ export async function savePortfolioData(data: PhotographerProfile): Promise<bool
   }
 }
 
-export function resetPortfolioData(): PhotographerProfile {
+export async function resetPortfolioData(): Promise<PhotographerProfile> {
   localStorage.removeItem(STORAGE_KEY)
-  fetch('/api/portfolio', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ data: DEFAULT_PORTFOLIO_DATA }),
-  }).catch(() => {})
+  try {
+    await fetch('/api/portfolio', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+      },
+      body: JSON.stringify({ data: DEFAULT_PORTFOLIO_DATA }),
+    })
+  } catch {
+    // ignore
+  }
   return DEFAULT_PORTFOLIO_DATA
 }
 
@@ -335,7 +435,10 @@ export function loadBookingRequests(): BookingRequest[] {
 
 export async function syncBookingsFromServer(): Promise<BookingRequest[] | null> {
   try {
-    const res = await fetch('/api/bookings')
+    const res = await fetch('/api/bookings', {
+      credentials: 'same-origin',
+      headers: { ...getAuthHeaders() },
+    })
     if (!res.ok) return null
     const json = (await res.json()) as { bookings?: BookingRequest[] }
     if (!Array.isArray(json.bookings)) return null
@@ -346,29 +449,53 @@ export async function syncBookingsFromServer(): Promise<BookingRequest[] | null>
   }
 }
 
-export function addBookingRequest(req: Omit<BookingRequest, 'id' | 'createdAt'>): BookingRequest[] {
-  const existing = loadBookingRequests()
+export async function addBookingRequest(
+  req: Omit<BookingRequest, 'id' | 'createdAt'> & { website?: string }
+): Promise<{ ok: boolean; error?: string }> {
   const created: BookingRequest = {
-    ...req,
+    name: req.name,
+    contact: req.contact,
+    format: req.format,
+    date: req.date,
+    message: req.message,
     id: `book-${Date.now()}`,
     createdAt: new Date().toLocaleString('ru-RU'),
   }
-  const next = [created, ...existing]
-  localStorage.setItem(BOOKINGS_KEY, JSON.stringify(next))
-  fetch('/api/bookings', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(created),
-  }).catch(() => {})
-  return next
+
+  try {
+    const res = await fetch('/api/bookings', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...created, website: req.website || '' }),
+    })
+    if (res.status === 429 || res.status === 400) {
+      const errJson = (await res.json().catch(() => ({}))) as { error?: string }
+      return { ok: false, error: errJson.error || 'Не удалось отправить заявку' }
+    }
+  } catch {
+    // Fallback to local storage when offline/dev without API
+  }
+
+  if (!req.website) {
+    const existing = loadBookingRequests()
+    localStorage.setItem(BOOKINGS_KEY, JSON.stringify([created, ...existing]))
+  }
+  return { ok: true }
 }
 
-export function deleteBookingRequest(id: string): BookingRequest[] {
+export async function deleteBookingRequest(id: string): Promise<BookingRequest[]> {
   const next = loadBookingRequests().filter((b) => b.id !== id)
   localStorage.setItem(BOOKINGS_KEY, JSON.stringify(next))
-  fetch(`/api/bookings?id=${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-  }).catch(() => {})
+  try {
+    await fetch(`/api/bookings?id=${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      credentials: 'same-origin',
+      headers: { ...getAuthHeaders() },
+    })
+  } catch {
+    // ignore
+  }
   return next
 }
 

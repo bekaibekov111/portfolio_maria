@@ -56,7 +56,9 @@ export default function App() {
   const [bookingFormat, setBookingFormat] = useState('')
   const [bookingDate, setBookingDate] = useState('')
   const [bookingMessage, setBookingMessage] = useState('')
+  const [bookingWebsite, setBookingWebsite] = useState('')
   const [bookingSuccess, setBookingSuccess] = useState(false)
+  const [bookingError, setBookingError] = useState<string | null>(null)
 
   const t = UI_TEXT[lang]
 
@@ -126,21 +128,28 @@ export default function App() {
     el?.scrollIntoView({ behavior: 'smooth' })
   }
 
-  const handleBookingSubmit = (e: FormEvent) => {
+  const handleBookingSubmit = async (e: FormEvent) => {
     e.preventDefault()
-    addBookingRequest({
+    setBookingError(null)
+    const result = await addBookingRequest({
       name: bookingName.trim(),
       contact: bookingContact.trim(),
       format: bookingFormat || 'Не выбран',
       date: bookingDate.trim() || 'По договоренности',
       message: bookingMessage.trim(),
+      website: bookingWebsite,
     })
+    if (!result.ok) {
+      setBookingError(result.error || 'Ошибка отправки')
+      return
+    }
     setBookingSuccess(true)
     setBookingName('')
     setBookingContact('')
     setBookingFormat('')
     setBookingDate('')
     setBookingMessage('')
+    setBookingWebsite('')
     setTimeout(() => setBookingSuccess(false), 6000)
   }
 
@@ -666,6 +675,30 @@ export default function App() {
                 onChange={(e) => setBookingMessage(e.target.value)}
               />
             </div>
+
+            <input
+              type="text"
+              name="website"
+              tabIndex={-1}
+              autoComplete="off"
+              aria-hidden="true"
+              value={bookingWebsite}
+              onChange={(e) => setBookingWebsite(e.target.value)}
+              style={{
+                position: 'absolute',
+                left: '-9999px',
+                width: '1px',
+                height: '1px',
+                opacity: 0,
+                pointerEvents: 'none',
+              }}
+            />
+
+            {bookingError && (
+              <div className="mb-4 p-3.5 rounded-xl bg-rose-100 border border-rose-300 text-rose-700 text-xs font-bold">
+                {bookingError}
+              </div>
+            )}
 
             {bookingSuccess && (
               <div className="mb-4 p-3.5 rounded-xl bg-[#ffd93d] text-[#321331] text-xs font-bold">

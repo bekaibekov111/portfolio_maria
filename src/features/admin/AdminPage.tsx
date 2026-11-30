@@ -1,14 +1,17 @@
 import React, { useEffect, useState } from 'react'
 import {
   BookingRequest,
+  clearAdminSession,
   compressImageFile,
   deleteBookingRequest,
+  isAdminSessionActive,
   loadBookingRequests,
   PhotographerProfile,
   PhotoWork,
   resetPortfolioData,
   savePortfolioData,
   ServiceItem,
+  setAdminSession,
   syncBookingsFromServer,
   WORK_FRAME_COLORS,
 } from '../../data/portfolioStore'
@@ -21,12 +24,8 @@ interface AdminPageProps {
 
 type AdminTab = 'bookings' | 'profile' | 'works' | 'services'
 
-const AUTH_SESSION_KEY = 'maria_admin_authed_v1'
-
 export default function AdminPage({ data, onSave, onBackToSite }: AdminPageProps) {
-  const [authed, setAuthed] = useState<boolean>(() => {
-    return sessionStorage.getItem(AUTH_SESSION_KEY) === 'true'
-  })
+  const [authed, setAuthed] = useState<boolean>(() => isAdminSessionActive())
   const [loginInput, setLoginInput] = useState('')
   const [passwordInput, setPasswordInput] = useState('')
   const [authError, setAuthError] = useState<string | null>(null)
@@ -63,38 +62,40 @@ export default function AdminPage({ data, onSave, onBackToSite }: AdminPageProps
     try {
       const res = await fetch('/api/auth', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ login: loginInput, password: passwordInput }),
       })
 
-      if (res.ok) {
-        sessionStorage.setItem(AUTH_SESSION_KEY, 'true')
-        setAuthed(true)
-        setAuthLoading(false)
-        return
+      const body = (await res.json().catch(() => ({}))) as {
+        ok?: boolean
+        token?: string
+        error?: string
       }
-      if (res.status === 401) {
-        setAuthError('Неверный логин или пароль')
-        setAuthLoading(false)
-        return
+
+      if (res.ok && body.ok) {
+        setAdminSession(body.token || '')
+        setAuthed(true)
+        setPasswordInput('')
+      } else {
+        setAuthError(body.error || 'Неверный логин или пароль')
       }
     } catch {
-      // Fallback для локальной разработки без /api/auth
+      setAuthError('Сервер авторизации недоступен. Попробуйте позже.')
+    } finally {
+      setAuthLoading(false)
     }
-
-    if (loginInput.trim().toLowerCase() === 'maria' && passwordInput === 'maria2026') {
-      sessionStorage.setItem(AUTH_SESSION_KEY, 'true')
-      setAuthed(true)
-    } else {
-      setAuthError('Неверный логин или пароль')
-    }
-    setAuthLoading(false)
   }
 
-  const handleLogout = () => {
-    sessionStorage.removeItem(AUTH_SESSION_KEY)
+  const handleLogout = async () => {
+    clearAdminSession()
     setAuthed(false)
     setPasswordInput('')
+    try {
+      await fetch('/api/auth', { method: 'DELETE', credentials: 'same-origin' })
+    } catch {
+      // ignore
+    }
   }
 
   const showNotice = (msg: string) => {
@@ -208,12 +209,13 @@ export default function AdminPage({ data, onSave, onBackToSite }: AdminPageProps
     }))
   }
 
-  const handleDeleteBooking = (id: string) => {
-    setBookings(deleteBookingRequest(id))
+  const handleDeleteBooking = async (id: string) => {
+    const next = await deleteBookingRequest(id)
+    setBookings(next)
   }
 
-  const handleReset = () => {
-    const def = resetPortfolioData()
+  const handleReset = async () => {
+    const def = await resetPortfolioData()
     setForm(def)
     setMarqueeInput(def.marqueeItems.join(', '))
     setIncludedInput(def.includedItems.join(', '))

@@ -1,15 +1,19 @@
 import { createClient } from '@supabase/supabase-js'
 import fs from 'node:fs'
 import path from 'node:path'
+import {
+  applyApiSecurityHeaders,
+  checkRateLimit,
+  sanitizeText,
+  verifyAdminRequest,
+} from './_security.js'
 
 const TMP_FILE = path.join('/tmp', 'portfolio_maria_bookings.json')
+const MAX_TMP_BOOKINGS = 200
 
-function getSupabase() {
+function getSupabaseForWrite() {
   const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL
-  const key =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    process.env.VITE_SUPABASE_ANON_KEY
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY
   if (!url || !key || url.includes('placeholder')) return null
   return createClient(url, key)
 }
@@ -17,7 +21,8 @@ function getSupabase() {
 function readTmp(): any[] {
   try {
     if (fs.existsSync(TMP_FILE)) {
-      return JSON.parse(fs.readFileSync(TMP_FILE, 'utf-8'))
+      const parsed = JSON.parse(fs.readFileSync(TMP_FILE, 'utf-8'))
+      return Array.isArray(parsed) ? parsed : []
     }
   } catch {
     // ignore
@@ -27,16 +32,22 @@ function readTmp(): any[] {
 
 function writeTmp(items: any[]) {
   try {
-    fs.writeFileSync(TMP_FILE, JSON.stringify(items), 'utf-8')
+    fs.writeFileSync(TMP_FILE, JSON.stringify(items.slice(0, MAX_TMP_BOOKINGS)), 'utf-8')
   } catch {
     // ignore
   }
 }
 
 export default async function handler(req: any, res: any) {
-  const supabase = getSupabase()
+  applyApiSecurityHeaders(res)
+  const supabase = getSupabaseForWrite()
 
   if (req.method === 'GET') {
+    const admin = verifyAdminRequest(req)
+    if (!admin) {
+      return res.status(401).json({ error: 'Unauthorized: admin authentication required' })
+    }
+
     if (supabase) {
       const { data, error } = await supabase
         .from('booking_requests')
@@ -59,20 +70,51 @@ export default async function handler(req: any, res: any) {
   }
 
   if (req.method === 'POST') {
-    const item = req.body
-    if (!item?.name || !item?.contact) {
+    // Honeypot anti-bot field: silently accept without storing
+    if (typeof req.body?.website === 'string' && req.body.website.trim() !== '') {
+      return res.status(200).json({ ok: true })
+    }
+
+    const rate = checkRateLimit(req, 'bookings', 5, 15 * 60 * 1000)
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSec))
+      return res.status(429).json({
+        error: `Слишком много заявок. Попробуйте снова через ${Math.ceil(rate.retryAfterSec / 60)} мин.`,
+      })
+    }
+
+    const name = sanitizeText(req.body?.name, 80)
+    const contact = sanitizeText(req.body?.contact, 100)
+    const format = sanitizeText(req.body?.format, 80) || 'Не выбран'
+    const date = sanitizeText(req.body?.date, 40) || 'По договоренности'
+    const message = sanitizeText(req.body?.message, 1000)
+    const id = sanitizeText(req.body?.id, 60) || `book-${Date.now()}`
+    const createdAt =
+      sanitizeText(req.body?.createdAt, 60) || new Date().toLocaleString('ru-RU')
+
+    if (!name || !contact) {
       return res.status(400).json({ error: 'Name and contact are required' })
+    }
+
+    const sanitizedItem = {
+      id,
+      name,
+      contact,
+      format,
+      date,
+      message,
+      createdAt,
     }
 
     if (supabase) {
       const { error } = await supabase.from('booking_requests').insert({
-        id: item.id,
-        name: item.name,
-        contact: item.contact,
-        format: item.format || 'Не выбран',
-        shoot_date: item.date || '',
-        message: item.message || '',
-        created_at_label: item.createdAt || new Date().toLocaleString('ru-RU'),
+        id: sanitizedItem.id,
+        name: sanitizedItem.name,
+        contact: sanitizedItem.contact,
+        format: sanitizedItem.format,
+        shoot_date: sanitizedItem.date,
+        message: sanitizedItem.message,
+        created_at_label: sanitizedItem.createdAt,
       })
       if (!error) {
         return res.status(201).json({ ok: true, source: 'supabase' })
@@ -80,12 +122,17 @@ export default async function handler(req: any, res: any) {
     }
 
     const current = readTmp()
-    writeTmp([item, ...current])
+    writeTmp([sanitizedItem, ...current])
     return res.status(201).json({ ok: true, source: 'tmp' })
   }
 
   if (req.method === 'DELETE') {
-    const id = req.query?.id
+    const admin = verifyAdminRequest(req)
+    if (!admin) {
+      return res.status(401).json({ error: 'Unauthorized: admin authentication required' })
+    }
+
+    const id = sanitizeText(req.query?.id, 60)
     if (!id) {
       return res.status(400).json({ error: 'Missing id' })
     }
