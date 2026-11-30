@@ -300,14 +300,18 @@ export async function syncPortfolioFromServer(): Promise<PhotographerProfile | n
   }
 }
 
-export function savePortfolioData(data: PhotographerProfile): void {
+export async function savePortfolioData(data: PhotographerProfile): Promise<boolean> {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(data))
-  // Асинхронно отправляем на бэкенд
-  fetch('/api/portfolio', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ data }),
-  }).catch(() => {})
+  try {
+    const res = await fetch('/api/portfolio', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data }),
+    })
+    return res.ok
+  } catch {
+    return false
+  }
 }
 
 export function resetPortfolioData(): PhotographerProfile {
